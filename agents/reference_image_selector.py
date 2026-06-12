@@ -143,6 +143,16 @@ class ReferenceImageSelector:
 
         self.chat_model = chat_model
 
+    def _build_direct_selector_output(
+        self,
+        available_image_path_and_text_pairs: List[Tuple[str, str]],
+        frame_description: str,
+    ):
+        return {
+            "reference_image_path_and_text_pairs": available_image_path_and_text_pairs,
+            "text_prompt": frame_description,
+        }
+
 
     @retry(
         stop=stop_after_attempt(3),
@@ -153,6 +163,16 @@ class ReferenceImageSelector:
         available_image_path_and_text_pairs: List[Tuple[str, str]],
         frame_description: str,
     ):
+        if len(available_image_path_and_text_pairs) <= 4:
+            logging.info(
+                "ReferenceImageSelector: using direct mode for %s references",
+                len(available_image_path_and_text_pairs),
+            )
+            return self._build_direct_selector_output(
+                available_image_path_and_text_pairs=available_image_path_and_text_pairs,
+                frame_description=frame_description,
+            )
+
         filtered_image_path_and_text_pairs = available_image_path_and_text_pairs
 
         # 1. filter images using text-only model

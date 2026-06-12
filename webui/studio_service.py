@@ -290,6 +290,15 @@ class VimaxVertexStudioService:
                 ) from exc
             raise StudioUserError(f"{stage_label} başarısız oldu: {exc}") from exc
 
+    def _raise_render_stage_error(self, exc: Exception, scene_number: int) -> None:
+        message = f"{exc.__class__.__name__}: {exc}".lower()
+        if "resourceexhausted" in message or "resource exhausted" in message or "429" in message:
+            raise StudioUserError(
+                f"Scene {scene_number} render hazırlığında Vertex kotası geçici olarak doldu (429). "
+                "Tam video üretimi bitmedi. Birkaç dakika sonra yeniden deneyin; mevcut ara dosyalar korunur ve resume mantığıyla devam edilir."
+            ) from exc
+        raise exc
+
     def _init_stages(self) -> list[StudioPlanningStage]:
         return [
             StudioPlanningStage(stage="project_brief", label="Fikir analiz ediliyor", status="pending"),
@@ -723,6 +732,7 @@ class VimaxVertexStudioService:
                         story=story,
                         scene_count=scene_count,
                         user_requirement=scene_requirement,
+                        original_idea=source_text,
                     ),
                 )
                 structured_scene_plans = self._validate_structured_scene_plans(
@@ -947,20 +957,24 @@ class VimaxVertexStudioService:
                 max_concurrent_video_generations=merged_config.get("max_concurrent_video_generations"),
                 resume_existing_outputs=merged_config.get("resume_existing_outputs", True),
             )
-            scene_final_video_path = await pipeline(
-                script=card.scene_script,
-                user_requirement=self._build_scene_requirement(
-                    mode=preview_model.settings.mode,
-                    platform=preview_model.settings.platform,
-                    style_text=style_text,
-                    scene_count=preview_model.scene_count,
-                    shots_per_scene=preview_model.settings.shots_per_scene,
-                    target_duration_seconds=preview_model.target_duration_seconds,
-                    scene_duration_seconds=card.duration_seconds,
-                ),
-                style=DEFAULT_STYLE,
-                quiet=True,
-            )
+            try:
+                scene_final_video_path = await pipeline(
+                    script=card.scene_script,
+                    user_requirement=self._build_scene_requirement(
+                        mode=preview_model.settings.mode,
+                        platform=preview_model.settings.platform,
+                        style_text=style_text,
+                        scene_count=preview_model.scene_count,
+                        shots_per_scene=preview_model.settings.shots_per_scene,
+                        target_duration_seconds=preview_model.target_duration_seconds,
+                        scene_duration_seconds=card.duration_seconds,
+                    ),
+                    style=DEFAULT_STYLE,
+                    quiet=True,
+                )
+            except Exception as exc:
+                self._raise_render_stage_error(exc, scene_number=card.scene_number)
+
             scene_video_paths.append(scene_final_video_path)
 
         merge_scene_videos(scene_video_paths=scene_video_paths, final_video_path=final_video_path)

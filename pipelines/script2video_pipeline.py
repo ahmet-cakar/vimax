@@ -605,7 +605,13 @@ class Script2VideoPipeline:
             else:
                 camera.active_shot_idxs.append(shot_description.idx)
 
-        camera_tree = await self.camera_image_generator.construct_camera_tree(cameras=cameras, shot_descs=shot_descriptions)
+        if len(cameras) == 1:
+            camera_tree = cameras
+        else:
+            camera_tree = await self.camera_image_generator.construct_camera_tree(
+                cameras=cameras,
+                shot_descs=shot_descriptions,
+            )
         with open(camera_tree_path, "w", encoding="utf-8") as f:
             json.dump([camera.model_dump() for camera in camera_tree], f, ensure_ascii=False, indent=4)
         _pipeline_print(quiet, f"✅ Constructed camera tree and saved to {camera_tree_path}.")

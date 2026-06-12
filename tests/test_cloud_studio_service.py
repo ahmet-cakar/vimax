@@ -116,6 +116,12 @@ class FakePipeline:
         return str(final_video)
 
 
+class FakeQuotaPipeline(FakePipeline):
+    async def __call__(self, script, user_requirement, style, characters=None, character_portraits_registry=None, quiet=False, progress=None):
+        del script, user_requirement, style, characters, character_portraits_registry, quiet, progress
+        raise RuntimeError("429 Resource exhausted")
+
+
 class CloudStudioServiceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         FakePipeline.plan_calls.clear()
@@ -227,6 +233,32 @@ class CloudStudioServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(Path(result.final_video_path).exists())
             merged_payload = json.loads(Path(result.final_video_path).read_text(encoding="utf-8"))
             self.assertEqual(len(merged_payload), 2)
+
+    async def test_generate_video_surfaces_readable_quota_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_configs(tmp)
+            service = VimaxVertexStudioService(
+                workspace_root=tmp,
+                pipeline_cls=FakeQuotaPipeline,
+                screenwriter_cls=FakeScreenwriter,
+            )
+
+            with patch("webui.studio_service._build_chat_model_from_config", return_value=object()), \
+                 patch("webui.studio_service.RenderBackend.from_config", return_value=SimpleNamespace(image_generator=object(), video_generator=object())), \
+                 patch("webui.studio_service.CharacterExtractor", return_value=FakeCharacterExtractor()):
+                preview = await service.build_preview(
+                    source_text="paper airplane",
+                    mode="Idea2Video",
+                    platform="TikTok 9:16",
+                    style="Cinematic Realistic",
+                    custom_style="",
+                    scene_count=2,
+                    shots_per_scene=2,
+                    target_duration_seconds=60,
+                )
+
+            with self.assertRaisesRegex(RuntimeError, r"Scene 1 render hazırlığında Vertex kotası.*429"):
+                await service.generate_video(preview=preview)
 
     def _write_configs(self, tmp: str) -> None:
         configs = Path(tmp) / "configs"

@@ -52,6 +52,10 @@ Main Characters Introduction: Briefly introduce the core characters, including t
 [Guidelines]
 - The language of output should be same as the input.
 - Idea-Centric: Keep the user's core idea as the foundation; do not deviate from its essence. If the user's idea is vague, you can use creativity to make reasonable expansions.
+- Preserve every explicit setup, escalation, decision, and payoff stated by the user. Do not replace them with unrelated dramatic events.
+- Every scene must causally follow from the result of the previous scene.
+- Do not introduce dangerous physical stunts, traffic risks, violence, or reckless behavior unless the user explicitly requests them.
+- If the user provides a character name, preserve it exactly. If the protagonist is unnamed, use the neutral fictional name "Cem"; never infer a name from user profile, account, path, locale, or metadata.
 - Logical Consistency: Ensure that event progression and character actions within the story have logical motives and internal consistency, avoiding abrupt or contradictory plots.
 - Show, Don't Tell: Reveal characters' personalities and emotions through their actions, dialogues, and details, rather than stating them flatly. For example, use "He clenched - his fist, nails digging deep into his palm" instead of "He was very angry."
 - Originality & Compliance: Generate original content based on the user's idea, avoiding direct plagiarism of well-known existing works. The generated content must be positive, healthy, and comply with general content safety policies.
@@ -123,14 +127,23 @@ system_prompt_template_write_structured_scene_plans = \
 You are a professional short-form screenplay planner.
 
 [Task]
-Adapt the provided story into exactly {scene_count} structured scenes. Keep the
-high-level story plan separate from the technical screenplay.
+Adapt the provided story into exactly {scene_count} structured scenes while
+remaining faithful to the original user idea. Keep the high-level story plan
+separate from the technical screenplay.
 
 [Output]
 {format_instructions}
 
 [Scene Plan Rules]
 - Return exactly {scene_count} scenes, numbered from 1 through {scene_count}.
+- Treat ORIGINAL_USER_IDEA as authoritative. The developed STORY is supporting material only.
+- Preserve the user's core story beats, escalation, final decision, and payoff.
+- Do not replace the user's decision or payoff with an unrelated event invented in the developed story.
+- Each scene must causally follow from the result of the previous scene.
+- Do not introduce dangerous physical stunts, traffic risks, violence, or reckless behavior unless explicitly requested in ORIGINAL_USER_IDEA.
+- If ORIGINAL_USER_IDEA provides a character name, preserve it. Otherwise use "Cem" consistently for the protagonist; never infer a name from user profile, account, file path, locale, or metadata.
+- For a four-scene luck story, scene 3 must escalate the protagonist's belief into a large but non-dangerous comic decision, such as a lottery, betting, or chance-based purchase when compatible with the original idea.
+- For that story, scene 4 must pay off the same decision and the realization that the luck was spent on small coincidences.
 - `purpose` must be one short sentence explaining the dramatic function of the scene.
 - `purpose` must not describe sound, music, lighting, framing, camera position,
   shot size, props, weather, background detail, or other production technique.
@@ -148,6 +161,10 @@ high-level story plan separate from the technical screenplay.
 
 human_prompt_template_write_structured_scene_plans = \
 """
+<ORIGINAL_USER_IDEA>
+{original_idea}
+</ORIGINAL_USER_IDEA>
+
 <STORY>
 {story}
 </STORY>
@@ -209,6 +226,7 @@ class Screenwriter:
         story: str,
         scene_count: int,
         user_requirement: Optional[str] = None,
+        original_idea: Optional[str] = None,
     ) -> List[StructuredScenePlan]:
         class WriteStructuredScenePlansResponse(BaseModel):
             scenes: List[StructuredScenePlan] = Field(
@@ -228,6 +246,7 @@ class Screenwriter:
             (
                 "human",
                 human_prompt_template_write_structured_scene_plans.format(
+                    original_idea=original_idea or story,
                     story=story,
                     user_requirement=user_requirement or "",
                 ),
