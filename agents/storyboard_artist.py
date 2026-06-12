@@ -1,6 +1,7 @@
+import logging
 from typing import List, Optional, Literal
 import asyncio
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from tenacity import retry, stop_after_attempt
 
 from langchain.chat_models.base import BaseChatModel
@@ -10,6 +11,7 @@ from interfaces import CharacterInScene, ShotDescription, ShotBriefDescription
 
 from utils.retry import after_func
 
+logger = logging.getLogger(__name__)
 
 
 system_prompt_template_design_storyboard = \
@@ -40,6 +42,7 @@ The user will provide the following input.
 
 [Guidelines]
 - Ensure all output values (except keys) match the language used in the script.
+- If the user requirement specifies an exact shot count, return exactly that many storyboard items. This is a hard constraint; combine montage beats instead of adding extra shots.
 - Each shot must have a clear narrative purpose—such as establishing the setting, showing character relationships, or highlighting reactions.
 - Use cinematic language deliberately: close-ups for emotion, wide shots for context, and varied angles to direct audience attention.
 - When designing a new shot, first consider whether it can be filmed using an existing camera position. Introduce a new one only if the shot size, angle, and focus differ significantly. If the camera undergoes significant movement, it cannot be used thereafter.
@@ -135,6 +138,7 @@ class VisDescDecompositionResponse(BaseModel):
         # ]
     )
     ff_vis_char_idxs: List[int] = Field(
+        default_factory=list,
         description="A list of indices of characters that are visible in the first frame of the shot, corresponding to the character list provided in the input.",
         examples=[[0], [1], [0, 1], []]
     )
@@ -142,6 +146,7 @@ class VisDescDecompositionResponse(BaseModel):
         description="A detailed description of the last frame of the shot, capturing the concluding visual elements and composition.",
     )
     lf_vis_char_idxs: List[int] = Field(
+        default_factory=list,
         description="A list of indices of characters that are visible in the last frame of the shot, corresponding to the character list provided in the input.",
         examples=[[0], [1], [0, 1], []]
     )
@@ -164,6 +169,23 @@ class VisDescDecompositionResponse(BaseModel):
             "This shot only shows Alice speaking and the changes in her facial expressions, thus the variation type is small.",
         ],
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_safe_defaults(cls, data):
+        if not isinstance(data, dict):
+            return data
+
+        ff_vis_char_idxs = data.get("ff_vis_char_idxs")
+        if ff_vis_char_idxs is None:
+            data["ff_vis_char_idxs"] = []
+            ff_vis_char_idxs = data["ff_vis_char_idxs"]
+
+        if data.get("lf_vis_char_idxs") is None:
+            logger.warning("lf_vis_char_idxs missing, fallback applied")
+            data["lf_vis_char_idxs"] = ff_vis_char_idxs or []
+
+        return data
 
 
 

@@ -1,0 +1,12 @@
+video_generator:
+  class_path: tools.VideoGeneratorVeoVertex
+  init_args:
+    project: meta-will-499109-k0
+    location: global
+    model: veo-3.1-lite-generate-001
+    duration_seconds: 4
+    aspect_ratio: "9:16"
+    resolution: "720p"
+    output_gcs_uri: "gs://vimax-test-meta-will-499109-k0/vimax-veo-smoke/"
+
+output_dir: .working_dir/script2video_vertex_minimal

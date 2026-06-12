@@ -7,6 +7,8 @@ from langchain.chat_models import init_chat_model
 from pydantic import BaseModel, Field
 from tenacity import retry, stop_after_attempt
 
+from interfaces import StructuredScenePlan
+
 
 
 system_prompt_template_develop_story = \
@@ -115,6 +117,47 @@ human_prompt_template_write_script_based_on_story = \
 """
 
 
+system_prompt_template_write_structured_scene_plans = \
+"""
+[Role]
+You are a professional short-form screenplay planner.
+
+[Task]
+Adapt the provided story into exactly {scene_count} structured scenes. Keep the
+high-level story plan separate from the technical screenplay.
+
+[Output]
+{format_instructions}
+
+[Scene Plan Rules]
+- Return exactly {scene_count} scenes, numbered from 1 through {scene_count}.
+- `purpose` must be one short sentence explaining the dramatic function of the scene.
+- `purpose` must not describe sound, music, lighting, framing, camera position,
+  shot size, props, weather, background detail, or other production technique.
+- `scene_summary` must explain what happens in the scene in one or two concise sentences.
+- Do not begin `purpose` or `scene_summary` with SOUND, SFX, MUSIC, SHOT,
+  CLOSE-UP, CLOSE UP, MEDIUM SHOT, WIDE SHOT, CAMERA, LIGHTING, or MONTAGE.
+- `script` contains the complete filmable screenplay and may contain scene headings,
+  action, dialogue, sound notes, montage instructions, and camera terminology.
+- Set `is_montage` to true only when the scene intentionally combines multiple
+  locations or compressed story beats.
+- Keep character names and story continuity consistent across all scenes.
+- All output values must use the same language as the input story.
+"""
+
+
+human_prompt_template_write_structured_scene_plans = \
+"""
+<STORY>
+{story}
+</STORY>
+
+<USER_REQUIREMENT>
+{user_requirement}
+</USER_REQUIREMENT>
+"""
+
+
 class Screenwriter:
     def __init__(
         self,
@@ -160,6 +203,39 @@ class Screenwriter:
         response = parser.parse(response.content)
         script = response.script
         return script
+
+    async def write_structured_scene_plans(
+        self,
+        story: str,
+        scene_count: int,
+        user_requirement: Optional[str] = None,
+    ) -> List[StructuredScenePlan]:
+        class WriteStructuredScenePlansResponse(BaseModel):
+            scenes: List[StructuredScenePlan] = Field(
+                ...,
+                description="The ordered structured scene plans.",
+            )
+
+        parser = PydanticOutputParser(pydantic_object=WriteStructuredScenePlansResponse)
+        messages = [
+            (
+                "system",
+                system_prompt_template_write_structured_scene_plans.format(
+                    scene_count=scene_count,
+                    format_instructions=parser.get_format_instructions(),
+                ),
+            ),
+            (
+                "human",
+                human_prompt_template_write_structured_scene_plans.format(
+                    story=story,
+                    user_requirement=user_requirement or "",
+                ),
+            ),
+        ]
+        response = await self.chat_model.ainvoke(messages)
+        parsed = parser.parse(response.content)
+        return parsed.scenes
 
 
 

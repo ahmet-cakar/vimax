@@ -18,6 +18,10 @@ def _pipeline_print(quiet: bool, message: str) -> None:
         print(message)
 
 
+def _skip_existing_output(quiet: bool, display_path: str) -> None:
+    _pipeline_print(quiet, f"SKIP existing {display_path}")
+
+
 class Idea2VideoPipeline:
     def __init__(
         self,
@@ -25,11 +29,17 @@ class Idea2VideoPipeline:
         image_generator: str,
         video_generator: str,
         working_dir: str,
+        max_concurrent_shot_decompositions: int | None = None,
+        max_concurrent_video_generations: int | None = None,
+        resume_existing_outputs: bool = True,
     ):
         self.chat_model = chat_model
         self.image_generator = image_generator
         self.video_generator = video_generator
         self.working_dir = working_dir
+        self.max_concurrent_shot_decompositions = max_concurrent_shot_decompositions
+        self.max_concurrent_video_generations = max_concurrent_video_generations
+        self.resume_existing_outputs = resume_existing_outputs
         os.makedirs(self.working_dir, exist_ok=True)
 
         self.screenwriter = Screenwriter(chat_model=self.chat_model)
@@ -52,6 +62,9 @@ class Idea2VideoPipeline:
             image_generator=backend.image_generator,
             video_generator=backend.video_generator,
             working_dir=config["working_dir"],
+            max_concurrent_shot_decompositions=config.get("max_concurrent_shot_decompositions"),
+            max_concurrent_video_generations=config.get("max_concurrent_video_generations"),
+            resume_existing_outputs=config.get("resume_existing_outputs", True),
         )
 
     async def extract_characters(
@@ -66,7 +79,7 @@ class Idea2VideoPipeline:
                 characters = json.load(f)
             characters = [CharacterInScene.model_validate(
                 character) for character in characters]
-            _pipeline_print(quiet, f"🚀 Loaded {len(characters)} characters from existing file.")
+            _skip_existing_output(quiet, "characters.json")
         else:
             characters = await self.character_extractor.extract_characters(story)
             with open(save_path, "w", encoding="utf-8") as f:
@@ -106,8 +119,7 @@ class Idea2VideoPipeline:
             print(
                 f"✅ Completed character portrait generation for {len(characters)} characters.")
         else:
-            print(
-                "🚀 All characters already have portraits, skipping portrait generation.")
+            _skip_existing_output(False, "character_portraits_registry.json")
 
         return character_portraits_registry
 
@@ -121,7 +133,7 @@ class Idea2VideoPipeline:
         if os.path.exists(save_path):
             with open(save_path, "r", encoding="utf-8") as f:
                 story = f.read()
-            _pipeline_print(quiet, f"🚀 Loaded story from existing file.")
+            _skip_existing_output(quiet, "story.txt")
         else:
             _pipeline_print(quiet, "🧠 Developing story...")
             story = await self.screenwriter.develop_story(idea=idea, user_requirement=user_requirement)
@@ -141,7 +153,7 @@ class Idea2VideoPipeline:
         if os.path.exists(save_path):
             with open(save_path, "r", encoding="utf-8") as f:
                 script = json.load(f)
-            _pipeline_print(quiet, f"🚀 Loaded script from existing file.")
+            _skip_existing_output(quiet, "script.json")
         else:
             _pipeline_print(quiet, "🧠 Writing script based on story...")
             script = await self.screenwriter.write_script_based_on_story(story=story, user_requirement=user_requirement)
@@ -225,11 +237,21 @@ class Idea2VideoPipeline:
         for idx, scene_script in enumerate(scene_scripts):
             scene_working_dir = os.path.join(self.working_dir, f"scene_{idx}")
             os.makedirs(scene_working_dir, exist_ok=True)
+            scene_final_video_path = os.path.join(scene_working_dir, "final_video.mp4")
+            if self.resume_existing_outputs and os.path.exists(scene_final_video_path):
+                _skip_existing_output(quiet, f"scene_{idx}/final_video.mp4")
+                all_video_paths.append(scene_final_video_path)
+                continue
+            if self.resume_existing_outputs and os.path.exists(scene_working_dir):
+                _pipeline_print(quiet, f"RESUME scene_{idx} from missing shot outputs")
             script2video_pipeline = Script2VideoPipeline(
                 chat_model=self.chat_model,
                 image_generator=self.image_generator,
                 video_generator=self.video_generator,
                 working_dir=scene_working_dir,
+                max_concurrent_shot_decompositions=self.max_concurrent_shot_decompositions,
+                max_concurrent_video_generations=self.max_concurrent_video_generations,
+                resume_existing_outputs=self.resume_existing_outputs,
             )
             final_video_path = await script2video_pipeline(
                 script=scene_script,
@@ -243,7 +265,7 @@ class Idea2VideoPipeline:
 
         final_video_path = os.path.join(self.working_dir, "final_video.mp4")
         if os.path.exists(final_video_path):
-            _pipeline_print(quiet, f"🚀 Skipped concatenating videos, already exists.")
+            _skip_existing_output(quiet, "final_video.mp4")
         else:
             _pipeline_print(quiet, f"🎬 Starting concatenating videos...")
             video_clips = [VideoFileClip(final_video_path)

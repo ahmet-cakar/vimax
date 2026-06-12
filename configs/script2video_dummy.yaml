@@ -1,0 +1,20 @@
+# Dummy/local smoke-test config for Script2Video.
+# This file is intended for main_script2video_dummy.py and does not call any real API.
+
+image_generator:
+  class_path: tools.ImageGeneratorDummy
+  init_args:
+    width: 1600
+    height: 900
+    background_color: "#111827"
+    accent_color: "#93c5fd"
+
+video_generator:
+  class_path: tools.VideoGeneratorDummy
+  init_args:
+    width: 1280
+    height: 720
+    duration_seconds: 2.5
+    fps: 24
+
+working_dir: .working_dir/script2video_dummy

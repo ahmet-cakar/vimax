@@ -1,0 +1,24 @@
+# Future-facing Vertex AI provider example.
+# This file is not wired to an end-to-end pipeline entrypoint yet; it documents how
+# the Vertex image/video providers should be configured when you want to expand
+# Idea2Video later.
+
+image_generator:
+  class_path: tools.ImageGeneratorNanobananaVertex
+  init_args:
+    project: YOUR_PROJECT_ID
+    location: global
+    model: gemini-2.5-flash-image
+
+video_generator:
+  class_path: tools.VideoGeneratorVeoVertex
+  init_args:
+    project: YOUR_PROJECT_ID
+    location: global
+    model: veo-3.1-generate-001
+    duration_seconds: 3
+    aspect_ratio: 9:16
+    resolution: 720p
+    output_gcs_uri: gs://YOUR_BUCKET/vimax-veo-smoke
+
+output_dir: .working_dir/idea2video_vertex

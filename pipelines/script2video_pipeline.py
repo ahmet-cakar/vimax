@@ -20,6 +20,10 @@ def _pipeline_print(quiet: bool, message: str) -> None:
         print(message)
 
 
+def _skip_existing_output(quiet: bool, display_path: str) -> None:
+    _pipeline_print(quiet, f"SKIP existing {display_path}")
+
+
 def _emit_text_plan_progress(progress, stage: str, message: str, metadata: Dict[str, Any] | None = None) -> None:
     if progress is not None:
         progress(stage, message, metadata or {})
@@ -56,6 +60,9 @@ class Script2VideoPipeline:
         image_generator,
         video_generator,
         working_dir: str,
+        max_concurrent_shot_decompositions: int | None = None,
+        max_concurrent_video_generations: int | None = None,
+        resume_existing_outputs: bool = True,
     ):
 
         self.chat_model = chat_model
@@ -69,6 +76,9 @@ class Script2VideoPipeline:
         self.reference_image_selector = ReferenceImageSelector(chat_model=self.chat_model)
 
         self.working_dir = working_dir
+        self.max_concurrent_shot_decompositions = max_concurrent_shot_decompositions
+        self.max_concurrent_video_generations = max_concurrent_video_generations
+        self.resume_existing_outputs = resume_existing_outputs
         os.makedirs(self.working_dir, exist_ok=True)
 
 
@@ -143,6 +153,9 @@ class Script2VideoPipeline:
             image_generator=backend.image_generator,
             video_generator=backend.video_generator,
             working_dir=config["working_dir"],
+            max_concurrent_shot_decompositions=config.get("max_concurrent_shot_decompositions"),
+            max_concurrent_video_generations=config.get("max_concurrent_video_generations"),
+            resume_existing_outputs=config.get("resume_existing_outputs", True),
         )
 
     async def __call__(
@@ -155,6 +168,10 @@ class Script2VideoPipeline:
         quiet: bool = False,
         progress: Callable[[str, str, Dict[str, Any] | None], None] | None = None,
     ):
+        scene_name = os.path.basename(os.path.normpath(self.working_dir))
+        if self.resume_existing_outputs and scene_name.startswith("scene_") and os.path.exists(self.working_dir):
+            if not os.path.exists(os.path.join(self.working_dir, "final_video.mp4")):
+                _pipeline_print(quiet, f"RESUME {scene_name} from missing shot outputs")
         _emit_render_progress(progress, "render_start", "Starting script2video render")
         if characters is None:
             _emit_render_progress(progress, "extract_characters", "Extracting characters before render")
@@ -181,7 +198,7 @@ class Script2VideoPipeline:
             if os.path.exists(character_portraits_registry_path):
                 with open(character_portraits_registry_path, "r", encoding="utf-8") as f:
                     character_portraits_registry = json.load(f)
-                print(f"🚀 Loaded {len(character_portraits_registry)} character portraits from existing file.")
+                _skip_existing_output(quiet, "character_portraits_registry.json")
                 _emit_render_progress(progress, "character_portraits_loaded", "Loaded existing character portraits", {"count": len(character_portraits_registry)})
             else:
                 print(f"🔍 Generating character portraits...")
@@ -242,19 +259,31 @@ class Script2VideoPipeline:
         ]
 
         _emit_render_progress(progress, "video_clips_start", "Generating video clips for shots", {"shot_count": len(shot_descriptions)})
-        video_tasks = [
-            self.generate_video_for_single_shot(
-                shot_description=shot_description,
-                progress=progress,
-            )
-            for shot_description in shot_descriptions
-        ]
+        if self.max_concurrent_video_generations and self.max_concurrent_video_generations > 0:
+            video_sem = asyncio.Semaphore(self.max_concurrent_video_generations)
+
+            async def _generate_with_limit(shot_description: ShotDescription):
+                async with video_sem:
+                    return await self.generate_video_for_single_shot(
+                        shot_description=shot_description,
+                        progress=progress,
+                    )
+
+            video_tasks = [_generate_with_limit(shot_description) for shot_description in shot_descriptions]
+        else:
+            video_tasks = [
+                self.generate_video_for_single_shot(
+                    shot_description=shot_description,
+                    progress=progress,
+                )
+                for shot_description in shot_descriptions
+            ]
         tasks.extend(video_tasks)
         await asyncio.gather(*tasks)
 
         final_video_path = os.path.join(self.working_dir, "final_video.mp4")
         if os.path.exists(final_video_path):
-            print(f"🚀 Skipped concatenating videos, already exists.")
+            _skip_existing_output(quiet, "final_video.mp4")
             _emit_render_progress(progress, "final_video_exists", "Final video already exists", {"path": final_video_path})
         else:
             print(f"🎬 Starting concatenating videos...")
@@ -287,7 +316,7 @@ class Script2VideoPipeline:
         _emit_render_progress(progress, "camera_frames_start", f"Generating frames for camera {camera.idx}", {"camera_idx": camera.idx, "active_shot_idxs": camera.active_shot_idxs})
 
         if os.path.exists(first_shot_ff_path):
-            print(f"🚀 Skipped generating first_frame for shot {first_shot_idx}, already exists.")
+            _skip_existing_output(False, f"shots/{first_shot_idx}/first_frame.png")
             self.frame_events[first_shot_idx]["first_frame"].set()
             _emit_render_progress(progress, "frame_exists", f"First frame for shot {first_shot_idx} already exists", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame", "path": first_shot_ff_path})
 
@@ -311,7 +340,7 @@ class Script2VideoPipeline:
                 transition_video_path = os.path.join(self.working_dir, "shots", f"{first_shot_idx}", f"transition_video_from_shot_{parent_shot_idx}.mp4")
 
                 if os.path.exists(transition_video_path):
-                    print(f"🚀 Skipped generating transition video for shot {first_shot_idx} from shot {parent_shot_idx}, already exists.")
+                    _skip_existing_output(False, f"shots/{first_shot_idx}/transition_video_from_shot_{parent_shot_idx}.mp4")
                     _emit_render_progress(progress, "transition_video_exists", f"Transition video for shot {first_shot_idx} already exists", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "parent_shot_idx": parent_shot_idx, "path": transition_video_path})
                 else:
                     print(f"🖼️ Starting transition video generation for shot {first_shot_idx} from shot {parent_shot_idx}...")
@@ -328,7 +357,7 @@ class Script2VideoPipeline:
 
                 new_camera_image_path = os.path.join(self.working_dir, "shots", f"{first_shot_idx}", f"new_camera_{camera.idx}.png")
                 if os.path.exists(new_camera_image_path):
-                    print(f"🚀 Skipped generating new camera image for shot {first_shot_idx}, already exists.")
+                    _skip_existing_output(False, f"shots/{first_shot_idx}/new_camera_{camera.idx}.png")
                     _emit_render_progress(progress, "new_camera_image_exists", f"New camera image for shot {first_shot_idx} already exists", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "path": new_camera_image_path})
                 else:
                     print(f"🖼️ Starting new camera image generation for shot {first_shot_idx}...")
@@ -352,7 +381,7 @@ class Script2VideoPipeline:
                 if os.path.exists(ff_selector_output_path):
                     with open(ff_selector_output_path, 'r', encoding='utf-8') as f:
                         ff_selector_output = json.load(f)
-                    print(f"🚀 Loaded existing reference image selection and prompt for first_frame of shot {first_shot_idx} from {ff_selector_output_path}.")
+                    _skip_existing_output(False, f"shots/{first_shot_idx}/first_frame_selector_output.json")
                     _emit_render_progress(progress, "frame_prompt_exists", f"First frame prompt for shot {first_shot_idx} already exists", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame", "path": ff_selector_output_path})
                 else:
                     print(f"🔍 Selecting reference images and generating prompt for first_frame of shot {first_shot_idx}...")
@@ -447,7 +476,7 @@ class Script2VideoPipeline:
     ):
         video_path = os.path.join(self.working_dir, "shots", f"{shot_description.idx}", "video.mp4")
         if os.path.exists(video_path):
-            print(f"🚀 Skipped generating video for shot {shot_description.idx}, already exists.")
+            _skip_existing_output(False, f"shots/{shot_description.idx}/video.mp4")
             _emit_render_progress(progress, "video_clip_exists", f"Video clip for shot {shot_description.idx} already exists", {"shot_idx": shot_description.idx, "path": video_path})
         else:
             _emit_render_progress(progress, "video_clip_waiting_for_frames", f"Waiting for frames before video clip {shot_description.idx}", {"shot_idx": shot_description.idx})
@@ -462,8 +491,17 @@ class Script2VideoPipeline:
 
             print(f"🎬 Starting video generation for shot {shot_description.idx}...")
             _emit_render_progress(progress, "video_clip_start", f"Generating video clip for shot {shot_description.idx}", {"shot_idx": shot_description.idx, "frame_count": len(frame_paths)})
+            video_prompt = shot_description.motion_desc + "\n" + shot_description.audio_desc
+            if frame_paths and getattr(self.video_generator, "allow_text_only_fallback", False):
+                video_prompt = (
+                    f"Visual description:\n{shot_description.visual_desc}\n\n"
+                    f"First frame description:\n{shot_description.ff_desc}\n\n"
+                    f"Last frame description:\n{shot_description.lf_desc}\n\n"
+                    f"Motion description:\n{shot_description.motion_desc}\n\n"
+                    f"Audio description:\n{shot_description.audio_desc}"
+                )
             video_output = await self.video_generator.generate_single_video(
-                prompt=shot_description.motion_desc + "\n" + shot_description.audio_desc,
+                prompt=video_prompt,
                 reference_image_paths=frame_paths,
                 progress=_scoped_progress(progress, shot_idx=shot_description.idx, artifact="video_clip"),
             )
@@ -485,7 +523,7 @@ class Script2VideoPipeline:
         frame_image_path = os.path.join(self.working_dir, "shots", f"{shot_idx}", f"{frame_type}.png")
 
         if os.path.exists(frame_image_path):
-            print(f"🚀 Skipped generating {frame_type} for shot {shot_idx}, already exists.")
+            _skip_existing_output(False, f"shots/{shot_idx}/{frame_type}.png")
             _emit_render_progress(progress, "frame_exists", f"{frame_type} for shot {shot_idx} already exists", {"shot_idx": shot_idx, "frame_type": frame_type, "path": frame_image_path})
 
         else:
@@ -504,7 +542,7 @@ class Script2VideoPipeline:
             if os.path.exists(selector_output_path):
                 with open(selector_output_path, 'r', encoding='utf-8') as f:
                     selector_output = json.load(f)
-                print(f"🚀 Loaded existing reference image selection and prompt for {frame_type} frame of shot {shot_idx} from {selector_output_path}.")
+                _skip_existing_output(False, f"shots/{shot_idx}/{frame_type}_selector_output.json")
                 _emit_render_progress(progress, "frame_prompt_exists", f"Prompt for {frame_type} of shot {shot_idx} already exists", {"shot_idx": shot_idx, "frame_type": frame_type, "path": selector_output_path})
             else:
                 print(f"🔍 Selecting reference images and generating prompt for {frame_type} frame of shot {shot_idx}...")
@@ -550,15 +588,22 @@ class Script2VideoPipeline:
             with open(camera_tree_path, "r", encoding="utf-8") as f:
                 camera_tree = json.load(f)
             camera_tree = [Camera.model_validate(camera) for camera in camera_tree]
-            _pipeline_print(quiet, f"🚀 Loaded {len(camera_tree)} cameras from existing file.")
+            _skip_existing_output(quiet, "camera_tree.json")
             return camera_tree
 
+        if not shot_descriptions:
+            raise ValueError("Cannot construct camera tree because no shot descriptions were generated.")
+
         cameras: List[Camera] = []
+        cameras_by_idx: Dict[int, Camera] = {}
         for shot_description in shot_descriptions:
-            if shot_description.cam_idx not in [camera.idx for camera in cameras]:
-                cameras.append(Camera(idx=shot_description.cam_idx, active_shot_idxs=[shot_description.idx]))
+            camera = cameras_by_idx.get(shot_description.cam_idx)
+            if camera is None:
+                camera = Camera(idx=shot_description.cam_idx, active_shot_idxs=[shot_description.idx])
+                cameras_by_idx[shot_description.cam_idx] = camera
+                cameras.append(camera)
             else:
-                cameras[shot_description.cam_idx].active_shot_idxs.append(shot_description.idx)
+                camera.active_shot_idxs.append(shot_description.idx)
 
         camera_tree = await self.camera_image_generator.construct_camera_tree(cameras=cameras, shot_descs=shot_descriptions)
         with open(camera_tree_path, "w", encoding="utf-8") as f:
@@ -580,7 +625,7 @@ class Script2VideoPipeline:
             with open(save_path, "r", encoding="utf-8") as f:
                 characters = json.load(f)
             characters = [CharacterInScene.model_validate(character) for character in characters]
-            _pipeline_print(quiet, f"🚀 Loaded {len(characters)} characters from existing file.")
+            _skip_existing_output(quiet, "characters.json")
         else:
             characters = await self.character_extractor.extract_characters(script)
             with open(save_path, "w", encoding="utf-8") as f:
@@ -702,7 +747,7 @@ class Script2VideoPipeline:
             with open(storyboard_path, 'r', encoding='utf-8') as f:
                 storyboard = json.load(f)
             storyboard = [ShotBriefDescription.model_validate(shot) for shot in storyboard]
-            _pipeline_print(quiet, f"🚀 Loaded {len(storyboard)} shot brief descriptions from existing file.")
+            _skip_existing_output(quiet, "storyboard.json")
         else:
             _pipeline_print(quiet, f"🔍 Designing storyboard...")
             storyboard = await self.storyboard_artist.design_storyboard(
@@ -728,10 +773,23 @@ class Script2VideoPipeline:
         characters: List[CharacterInScene],
         quiet: bool = False,
     ):
-        tasks = [
-            self.decompose_visual_description_for_single_shot_brief_description(shot_brief_description, characters, quiet=quiet)
-            for shot_brief_description in shot_brief_descriptions
-        ]
+        if self.max_concurrent_shot_decompositions and self.max_concurrent_shot_decompositions > 0:
+            sem = asyncio.Semaphore(self.max_concurrent_shot_decompositions)
+
+            async def _decompose_with_limit(shot_brief_description: ShotBriefDescription):
+                async with sem:
+                    return await self.decompose_visual_description_for_single_shot_brief_description(
+                        shot_brief_description,
+                        characters,
+                        quiet=quiet,
+                    )
+
+            tasks = [_decompose_with_limit(shot_brief_description) for shot_brief_description in shot_brief_descriptions]
+        else:
+            tasks = [
+                self.decompose_visual_description_for_single_shot_brief_description(shot_brief_description, characters, quiet=quiet)
+                for shot_brief_description in shot_brief_descriptions
+            ]
 
         shot_descriptions = await asyncio.gather(*tasks)
         return shot_descriptions
@@ -749,7 +807,7 @@ class Script2VideoPipeline:
         if os.path.exists(shot_description_path):
             with open(shot_description_path, 'r', encoding='utf-8') as f:
                 shot_description = ShotDescription.model_validate(json.load(f))
-            _pipeline_print(quiet, f"🚀 Loaded shot {shot_brief_description.idx} description from existing file.")
+            _skip_existing_output(quiet, f"shots/{shot_brief_description.idx}/shot_description.json")
         else:
             shot_description = await self.storyboard_artist.decompose_visual_description(
                 shot_brief_desc=shot_brief_description,

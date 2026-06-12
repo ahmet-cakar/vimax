@@ -4,6 +4,7 @@ from .event import Event
 from .frame import Frame
 from .image_output import ImageOutput
 from .scene import Scene
+from .scene_plan import StructuredScenePlan
 from .shot_description import ShotDescription, ShotBriefDescription
 from .video_output import VideoOutput
 
@@ -16,6 +17,7 @@ __all__ = [
     "Frame",
     "ImageOutput",
     "Scene",
+    "StructuredScenePlan",
     "ShotBriefDescription",
     "ShotDescription",
     "VideoOutput",
